@@ -1,0 +1,50 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: "0.0.0.0:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+
+  ollama-models:
+    image: ollama/ollama:latest
+    depends_on:
+      - ollama
+    restart: "no"
+    volumes:
+      - ollama_data:/root/.ollama
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for i in $$(seq 1 30); do
+          if ollama list >/dev/null 2>&1; then break; fi
+          sleep 2
+        done
+        ollama pull gemma4:12b
+    environment:
+      OLLAMA_HOST: "ollama:11434"
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PORT: "3000"
+      NODE_ENV: "production"
+      AUTH_SESSION_SECRET: ${AUTH_SESSION_SECRET:?Set AUTH_SESSION_SECRET in .env}
+      AUTH_USERS_JSON: ${AUTH_USERS_JSON:?Set AUTH_USERS_JSON in .env}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-true}
+      OLLAMA_BASE_URL: "http://ollama:11434"
+      OLLAMA_MODEL: "gemma4:12b"
+      OLLAMA_VISION_MODEL: "gemma4:12b"
+      OLLAMA_AUTOSTART: "false"
+      OLLAMA_AUTOPULL: "true"
+      OLLAMA_TIMEOUT_MS: "600000"
+
+volumes:
+  ollama_data:

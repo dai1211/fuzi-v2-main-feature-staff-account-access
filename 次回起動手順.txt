@@ -1,0 +1,67 @@
+紙対応アプリ 次回起動手順
+==============================
+
+このファイルのコマンドを、指定したPowerShellウィンドウへ順番にコピーして実行してください。
+
+1. Ollamaを起動する
+--------------------
+PowerShellを1つ目に開き、次を貼り付けます。
+起動後、このウィンドウは閉じずにそのままにしてください。
+
+$env:OLLAMA_HOST = "0.0.0.0:11434"
+ollama serve
+
+「address already in use」など、ポートが使用中という表示が出た場合は、Ollamaが既に起動している可能性があります。別のPowerShellで次を実行し、モデル一覧が返ることを確認してください。
+
+Invoke-RestMethod http://127.0.0.1:11434/api/tags
+
+モデルが一覧にない場合だけ、次を実行してダウンロードします（約8GB）。
+
+ollama pull gemma4:12b
+
+2. アプリを起動する
+--------------------
+PowerShellをもう1つ開き、以下をまとめて貼り付けます。
+
+Set-Location "C:\Users\student\Desktop\fuzi-v2-main-feature-staff-account-access"
+
+docker image inspect fuzi-v2-local *> $null
+if ($LASTEXITCODE -ne 0) { docker build -t fuzi-v2-local . }
+
+$existing = docker ps -a --filter "name=^/fuzi-v2-local$" --format "{{.Names}}"
+$running = docker ps --filter "name=^/fuzi-v2-local$" --format "{{.Names}}"
+if ($running) {
+    Write-Output "アプリは既に起動しています。"
+} elseif ($existing) {
+    docker start fuzi-v2-local
+} else {
+    docker run --rm -d --name fuzi-v2-local --env-file .env -p 127.0.0.1:3000:3000 fuzi-v2-local
+}
+
+3. ブラウザーで開く
+--------------------
+次のURLを開きます。
+
+http://127.0.0.1:3000/
+
+ログイン:
+  アカウント名: admin
+  パスワード: Admin1234!
+
+このアカウントはローカル動作確認用です。インターネットや校内LANへ公開する場合、このパスワードのまま使用しないでください。
+
+4. AI処理を試す
+----------------
+ログイン後、「新規書類取込」から短いPDF・画像またはテキストを入力して試します。AI解析や質問を送信した後は、処理中にページを再読み込みしたり閉じたりせず、完了まで待ちます。CPU推論では数分かかることがあり、タイムアウトは最大10分です。
+
+必要なら、次のコマンドでモデルの状態を確認できます。
+
+ollama ps
+
+「100% CPU」と表示される場合はCPUで推論しています。
+
+重要: 書類データの保持
+==============================
+現在のアプリコンテナは「--rm」付きで起動します。コンテナが停止・削除されると、アプリコンテナ内に保存した書類が失われる可能性があります。書類を登録した場合は、停止・再起動前にアプリの「設定・サーバー診断」からバックアップし、コンテナ外の場所へ保管してください。
+
+Ollamaモデルは別に保存されるため、通常は毎回ダウンロードする必要はありません。
