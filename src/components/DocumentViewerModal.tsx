@@ -92,8 +92,8 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   canManage,
 }) => {
   const [viewMode, setViewMode] = useState<
-    'masked' | 'original' | 'pii' | 'evidence' | 'qa' | 'related' | 'history'
-  >('masked');
+    'original' | 'evidence' | 'qa' | 'related' | 'history'
+  >('original');
   const [copied, setCopied] = useState(false);
 
   // AI Summary regeneration state
@@ -129,10 +129,13 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
   const [isSavingMetadata, setIsSavingMetadata] = useState(false);
   const [metadataSavedMessage, setMetadataSavedMessage] = useState<string | null>(null);
   const [metadataError, setMetadataError] = useState<string | null>(null);
+  const [sourcePreview, setSourcePreview] = useState<{ url: string; text?: string } | null>(null);
+  const [sourcePreviewLoading, setSourcePreviewLoading] = useState(false);
+  const [sourcePreviewError, setSourcePreviewError] = useState<string | null>(null);
 
   useEffect(() => {
     if (document) {
-      setViewMode(highlightSection ? 'evidence' : 'masked');
+      setViewMode(highlightSection ? 'evidence' : 'original');
       setSummaryText(document.summary);
       setSummaryPoints(document.aiSummaryPoints || []);
       setSummaryModel(null);
@@ -157,6 +160,46 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
       }
     }
   }, [document?.id, highlightSection]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl: string | undefined;
+    setSourcePreview(null);
+    setSourcePreviewError(null);
+
+    if (!isOpen || !document || viewMode !== 'original' || !document.sourceFileName) {
+      setSourcePreviewLoading(false);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setSourcePreviewLoading(true);
+    fetch(`/api/documents/${document.id}/source`, { cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || '原本ファイルを読み込めませんでした。');
+        }
+        const blob = await res.blob();
+        objectUrl = URL.createObjectURL(blob);
+        const isTextFile = ['txt', 'csv', 'md', 'html', 'json', 'xml'].includes(document.fileType);
+        const text = isTextFile ? await blob.text() : undefined;
+        if (!cancelled) setSourcePreview({ url: objectUrl, text });
+        else URL.revokeObjectURL(objectUrl);
+      })
+      .catch((error: Error) => {
+        if (!cancelled) setSourcePreviewError(error.message);
+      })
+      .finally(() => {
+        if (!cancelled) setSourcePreviewLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [document?.id, document?.sourceFileName, document?.fileType, isOpen, viewMode]);
 
   useEffect(() => {
     if (isOpen && document && viewMode === 'related') {
@@ -427,19 +470,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg text-xs font-medium overflow-x-auto max-w-full">
             <button
               type="button"
-              onClick={() => setViewMode('masked')}
-              className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'masked'
-                  ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>仮名化表示</span>
-            </button>
-
-            <button
-              type="button"
               onClick={() => setViewMode('qa')}
               className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 viewMode === 'qa'
@@ -488,19 +518,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             >
               <BookmarkCheck className="w-3.5 h-3.5 text-amber-600" />
               <span>根拠条項</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setViewMode('pii')}
-              className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                viewMode === 'pii'
-                  ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Tag className="w-3.5 h-3.5 text-indigo-600" />
-              <span>個人情報 ({document.piiCount})</span>
             </button>
 
             <button
@@ -737,68 +754,6 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
             </div>
           </div>
 
-          {/* MODE 1: MASKED TEXT + AI SUMMARY */}
-          {viewMode === 'masked' && (
-            <div className="space-y-4">
-              {/* Concise AI Summary Panel */}
-              <div className="bg-white border border-indigo-200 rounded-xl p-5 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                    <Sparkles className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <span>AI要約（要点まとめ）</span>
-                    {summaryModel && (
-                      <span className="font-mono text-[11px] font-normal text-slate-500">
-                        · {summaryModel}
-                      </span>
-                    )}
-                  </div>
-                  {canManage && <button
-                    type="button"
-                    onClick={handleRegenerateSummary}
-                    disabled={isSummarizing}
-                    className="h-7 inline-flex items-center gap-1.5 px-2.5 text-[11px] font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${isSummarizing ? 'animate-spin' : ''}`} />
-                    <span>{isSummarizing ? '要約生成中...' : 'AI要約を再生成'}</span>
-                  </button>}
-                </div>
-
-                <p className="text-xs sm:text-[13px] text-slate-700 leading-relaxed">
-                  {summaryText}
-                </p>
-
-                {summaryPoints.length > 0 && (
-                  <ul className="space-y-1.5 pt-1 text-xs text-slate-600">
-                    {summaryPoints.map((pt, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span className="font-mono text-indigo-600 font-semibold shrink-0 tabular-nums">
-                          0{idx + 1}.
-                        </span>
-                        <span>{pt}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-
-              {/* Full Masked Body */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-100 text-xs text-slate-500">
-                  <span className="text-emerald-700 font-semibold flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>個人情報仮名化済みプレビュー（校内AI・DB蓄積テキスト）</span>
-                  </span>
-                  <span className="text-slate-400 font-mono tabular-nums">
-                    {(document.originalText || '').length} 文字 / {document.pageCount} ページ
-                  </span>
-                </div>
-                <div className="font-mono text-xs sm:text-[13px] text-slate-800 leading-relaxed whitespace-pre-wrap">
-                  {document.maskedText}
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* MODE 2: DOCUMENT-SPECIFIC AI Q&A */}
           {viewMode === 'qa' && (
             <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
@@ -808,7 +763,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   <span>この書類の内容についてAIに質問</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  『{document.title}』の仮名化文脈のみを参照し、根拠付きで回答します。
+                  『{document.title}』の原文を参照し、根拠付きで回答します。
                 </p>
               </div>
 
@@ -1092,56 +1047,72 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
                   ※校内運用データ（外部送信なし）
                 </span>
               </div>
+              {document.sourceFileName ? (
+                <section className="mb-4 rounded-lg border border-slate-200 bg-white p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-semibold text-slate-800">元ファイル</h4>
+                      <p className="text-[11px] text-slate-500 break-all">
+                        {document.sourceFileName}
+                        {document.sourceFileSize
+                          ? ` · ${(document.sourceFileSize / (1024 * 1024)).toFixed(2)} MB`
+                          : ''}
+                      </p>
+                    </div>
+                    {sourcePreview && (
+                      <a
+                        href={sourcePreview.url}
+                        download={document.sourceFileName}
+                        className="h-8 px-3 inline-flex items-center gap-1.5 rounded-lg border border-slate-200 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                      >
+                        原本をダウンロード
+                      </a>
+                    )}
+                  </div>
+
+                  {sourcePreviewLoading && (
+                    <p className="text-xs text-slate-500">原本ファイルを読み込み中です...</p>
+                  )}
+                  {sourcePreviewError && (
+                    <p role="alert" className="text-xs text-rose-700">
+                      {sourcePreviewError}
+                    </p>
+                  )}
+                  {sourcePreview && document.fileType === 'pdf' && (
+                    <iframe
+                      title={`${document.title}の原本PDF`}
+                      src={sourcePreview.url}
+                      className="w-full h-[65vh] rounded border border-slate-200"
+                    />
+                  )}
+                  {sourcePreview &&
+                    ['jpg', 'png', 'webp', 'handwriting'].includes(document.fileType) && (
+                      <img
+                        src={sourcePreview.url}
+                        alt={`${document.title}の原本画像`}
+                        className="max-h-[65vh] max-w-full mx-auto object-contain rounded border border-slate-200"
+                      />
+                    )}
+                  {sourcePreview && sourcePreview.text !== undefined && (
+                    <pre className="max-h-[65vh] overflow-auto whitespace-pre-wrap break-words rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-800">
+                      {sourcePreview.text}
+                    </pre>
+                  )}
+                  {sourcePreview &&
+                    ['docx', 'xlsx', 'pptx'].includes(document.fileType) && (
+                      <p className="text-xs text-slate-600">
+                        Officeファイルはブラウザー内で直接表示できないため、原本をダウンロードして開いてください。抽出した本文は下に表示します。
+                      </p>
+                    )}
+                </section>
+              ) : (
+                <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  元ファイルは保存されていません。過去に取り込んだ書類は、ファイルを再取り込みすると原本を表示できます。
+                </p>
+              )}
+              <h4 className="mb-2 text-xs font-semibold text-slate-700">抽出された本文</h4>
               <div className="font-mono text-xs sm:text-[13px] text-slate-900 leading-relaxed whitespace-pre-wrap bg-slate-50 p-4 rounded-lg border border-slate-200">
                 {document.originalText}
-              </div>
-            </div>
-          )}
-
-          {/* MODE 6: PII DETECTION LOG */}
-          {viewMode === 'pii' && (
-            <div className="space-y-4">
-              <div className="bg-white border border-slate-200 rounded-xl p-4 text-xs text-slate-600">
-                <h4 className="font-semibold text-slate-900 mb-1">
-                  ローカル仮名化エンジンによる自動置換実績
-                </h4>
-                <p className="leading-relaxed">
-                  書類取り込み時に個人情報を検出し、復元不可能な仮名化コードへ置換して校内ベクトルデータベースに保存しています。
-                </p>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-                <table className="min-w-full divide-y divide-slate-200 text-xs">
-                  <thead className="bg-slate-50 text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3 text-left font-semibold">検出区分</th>
-                      <th className="px-4 py-3 text-left font-semibold">原本テキスト</th>
-                      <th className="px-4 py-3 text-left font-semibold">仮名化コード</th>
-                      <th className="px-4 py-3 text-left font-semibold">保護状態</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 bg-white">
-                    {(document.piiItems || []).map((item, idx) => (
-                      <tr key={idx} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="px-4 py-2.5 font-medium text-slate-900 whitespace-nowrap">
-                          {item.type}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-rose-700">
-                          {item.original}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-emerald-700 font-semibold">
-                          {item.masked}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-500">
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium">
-                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>保護完了</span>
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
               </div>
             </div>
           )}

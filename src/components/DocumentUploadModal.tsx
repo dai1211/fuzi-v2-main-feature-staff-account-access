@@ -73,6 +73,13 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
   const [ocrError, setOcrError] = useState<string | null>(null);
   const [ocrEngineNotice, setOcrEngineNotice] = useState<string | null>(null);
   const [ocrImagePreview, setOcrImagePreview] = useState<string | null>(null);
+  const [documentFileType, setDocumentFileType] = useState<SchoolDoc['fileType']>('pdf');
+  const [sourceFile, setSourceFile] = useState<File | null>(null);
+  const [pendingSourceUpload, setPendingSourceUpload] = useState<{
+    document: SchoolDoc;
+    isUpdate?: boolean;
+    backupStatus?: BackupStatusInfo;
+  } | null>(null);
 
   // Analysis state
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -138,6 +145,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSaveError(null);
+      setDocumentFileType('pdf');
       setDuplicateAlert(null);
       setOcrError(null);
     }
@@ -177,7 +185,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
       setRawText(extractedText);
       setWasCameraCapture(fromCamera);
       setOcrEngineNotice(
-        `${data.engine || 'Ollama Vision'} で文字認識完了（${data.inferenceTimeMs ?? 0}ms / 個人情報 ${data.piiCount ?? 0}件検出）`
+        `${data.engine || 'Ollama Vision'} で文字認識完了（${data.inferenceTimeMs ?? 0}ms）`
       );
       await triggerAnalysis(nextTitle, extractedText, category, securityLevel, false);
     } catch (err: any) {
@@ -194,6 +202,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     setOcrError(null);
     setOcrEngineNotice(null);
     setSaveError(null);
+    setDocumentFileType('pdf');
 
     try {
       const pdf = await pdfjsLib.getDocument({
@@ -273,6 +282,297 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     }
   };
 
+  const parseXml = (xml: string): XMLDocument => {
+    const parsed = new DOMParser().parseFromString(xml, 'application/xml');
+    if (parsed.getElementsByTagName('parsererror').length > 0) {
+      throw new Error('Office文書内のXMLを読み取れませんでした。');
+    }
+    return parsed;
+  };
+
+  const readOfficeXmlEntries = async (file: File): Promise<Map<string, string>> => {
+    const buffer = await file.arrayBuffer();
+    const view = new DataView(buffer);
+    const minEndOffset = Math.max(0, view.byteLength - 22 - 0xffff);
+    let endOffset = -1;
+
+    for (let offset = view.byteLength - 22; offset >= minEndOffset; offset -= 1) {
+      if (view.getUint32(offset, true) === 0x06054b50) {
+        endOffset = offset;
+        break;
+      }
+    }
+    if (endOffset < 0) {
+      throw new Error('Office文書のZIP構造を認識できませんでした。');
+    }
+
+    const commentLength = view.getUint16(endOffset + 20, true);
+    if (endOffset + 22 + commentLength !== view.byteLength) {
+      throw new Error('Office文書のZIP目録が不完全です。');
+    }
+    if (
+      view.getUint16(endOffset + 4, true) !== 0 ||
+      view.getUint16(endOffset + 6, true) !== 0 ||
+      view.getUint16(endOffset + 8, true) !== view.getUint16(endOffset + 10, true)
+    ) {
+      throw new Error('複数ディスクに分割されたOffice文書には対応していません。');
+    }
+
+    const entryCount = view.getUint16(endOffset + 10, true);
+    const centralDirectorySize = view.getUint32(endOffset + 12, true);
+    const centralDirectoryOffset = view.getUint32(endOffset + 16, true);
+    if (
+      entryCount === 0xffff ||
+      centralDirectoryOffset === 0xffffffff ||
+      centralDirectorySize === 0xffffffff
+    ) {
+      throw new Error('ZIP64形式のOffice文書には対応していません。');
+    }
+    if (centralDirectoryOffset + centralDirectorySize > endOffset) {
+      throw new Error('Office文書のZIP目録が破損しています。');
+    }
+
+    const xmlEntries = new Map<string, string>();
+    let expandedXmlBytes = 0;
+    let offset = centralDirectoryOffset;
+    const decoder = new TextDecoder();
+
+    for (let index = 0; index < entryCount; index += 1) {
+      if (offset + 46 > view.byteLength || view.getUint32(offset, true) !== 0x02014b50) {
+        throw new Error('Office文書のZIP目録が破損しています。');
+      }
+
+      const flags = view.getUint16(offset + 8, true);
+      const compressionMethod = view.getUint16(offset + 10, true);
+      const compressedSize = view.getUint32(offset + 20, true);
+      const uncompressedSize = view.getUint32(offset + 24, true);
+      const fileNameLength = view.getUint16(offset + 28, true);
+      const extraLength = view.getUint16(offset + 30, true);
+      const commentLength = view.getUint16(offset + 32, true);
+      const localHeaderOffset = view.getUint32(offset + 42, true);
+      const nameStart = offset + 46;
+      const entryName = decoder.decode(new Uint8Array(buffer, nameStart, fileNameLength));
+      offset = nameStart + fileNameLength + extraLength + commentLength;
+
+      if (!entryName.endsWith('.xml') && !entryName.endsWith('.rels')) continue;
+      if (flags & 1) {
+        throw new Error('暗号化されたOffice文書には対応していません。');
+      }
+      if (uncompressedSize > 50 * 1024 * 1024 || expandedXmlBytes + uncompressedSize > 100 * 1024 * 1024) {
+        throw new Error('Office文書内のXMLサイズが上限を超えています。');
+      }
+      if (localHeaderOffset + 30 > view.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+        throw new Error('Office文書のデータ領域が破損しています。');
+      }
+
+      const localNameLength = view.getUint16(localHeaderOffset + 26, true);
+      const localExtraLength = view.getUint16(localHeaderOffset + 28, true);
+      const dataStart = localHeaderOffset + 30 + localNameLength + localExtraLength;
+      if (dataStart + compressedSize > view.byteLength) {
+        throw new Error('Office文書のデータ領域が不完全です。');
+      }
+
+      let xmlBytes: Uint8Array;
+      if (compressionMethod === 0) {
+        xmlBytes = new Uint8Array(buffer, dataStart, compressedSize);
+      } else if (compressionMethod === 8 && typeof DecompressionStream !== 'undefined') {
+        const compressedBlob = new Blob([buffer.slice(dataStart, dataStart + compressedSize)]);
+        const stream = compressedBlob.stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        const reader = stream.getReader();
+        const chunks: Uint8Array[] = [];
+        let decompressedSize = 0;
+        const maxEntrySize = Math.min(50 * 1024 * 1024, 100 * 1024 * 1024 - expandedXmlBytes);
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          decompressedSize += value.byteLength;
+          if (decompressedSize > maxEntrySize) {
+            await reader.cancel();
+            throw new Error('Office文書内のXMLサイズが上限を超えています。');
+          }
+          chunks.push(value);
+        }
+        xmlBytes = new Uint8Array(decompressedSize);
+        let chunkOffset = 0;
+        for (const chunk of chunks) {
+          xmlBytes.set(chunk, chunkOffset);
+          chunkOffset += chunk.byteLength;
+        }
+      } else {
+        throw new Error('このOffice文書の圧縮形式には対応していません。');
+      }
+
+      if (xmlBytes.byteLength !== uncompressedSize) {
+        throw new Error('Office文書内のXMLを正しく展開できませんでした。');
+      }
+      expandedXmlBytes += xmlBytes.byteLength;
+      xmlEntries.set(entryName, decoder.decode(xmlBytes));
+    }
+
+    return xmlEntries;
+  };
+
+  const resolveOfficePath = (basePath: string, target: string): string => {
+    const parts = (target.startsWith('/') ? target.slice(1) : `${basePath}/${target}`).split('/');
+    const normalized: string[] = [];
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      if (part === '..') normalized.pop();
+      else normalized.push(part);
+    }
+    return normalized.join('/');
+  };
+
+  const extractDocxText = (entries: Map<string, string>): string => {
+    const documentXml = entries.get('word/document.xml');
+    if (!documentXml) throw new Error('Word本文が見つかりません。');
+    const document = parseXml(documentXml);
+    const paragraphs = Array.from(document.getElementsByTagNameNS('*', 'p'))
+      .map((paragraph) => Array.from(paragraph.getElementsByTagNameNS('*', 't'))
+        .map((textNode) => textNode.textContent || '')
+        .join('')
+        .trim())
+      .filter(Boolean);
+    return paragraphs.join('\n');
+  };
+
+  const extractXlsxText = (entries: Map<string, string>): string => {
+    const workbookXml = entries.get('xl/workbook.xml');
+    const relationshipsXml = entries.get('xl/_rels/workbook.xml.rels');
+    if (!workbookXml || !relationshipsXml) throw new Error('Excelのブック情報が見つかりません。');
+
+    const workbook = parseXml(workbookXml);
+    const relationships = parseXml(relationshipsXml);
+    const relationshipMap = new Map<string, string>();
+    Array.from(relationships.getElementsByTagNameNS('*', 'Relationship')).forEach((relationship) => {
+      relationshipMap.set(
+        relationship.getAttribute('Id') || '',
+        resolveOfficePath('xl', relationship.getAttribute('Target') || '')
+      );
+    });
+    const sharedStringsXml = entries.get('xl/sharedStrings.xml');
+    const sharedStrings = sharedStringsXml
+      ? Array.from(parseXml(sharedStringsXml).getElementsByTagNameNS('*', 'si'))
+        .map((item) => Array.from(item.getElementsByTagNameNS('*', 't'))
+          .map((textNode) => textNode.textContent || '')
+          .join(''))
+      : [];
+
+    return Array.from(workbook.getElementsByTagNameNS('*', 'sheet')).map((sheet) => {
+      const sheetName = sheet.getAttribute('name') || 'シート';
+      const relationshipId = sheet.getAttributeNS(
+        'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+        'id'
+      );
+      const sheetPath = relationshipMap.get(relationshipId || '');
+      const sheetXml = sheetPath ? entries.get(sheetPath) : undefined;
+      if (!sheetXml) return `【${sheetName}】\n（データを読み取れませんでした）`;
+
+      const rows = Array.from(parseXml(sheetXml).getElementsByTagNameNS('*', 'row')).map((row) => {
+        const cells: string[] = [];
+        Array.from(row.getElementsByTagNameNS('*', 'c')).forEach((cell) => {
+          const reference = cell.getAttribute('r') || '';
+          const columnName = reference.match(/^[A-Z]+/i)?.[0] || '';
+          let columnIndex = 0;
+          for (const letter of columnName.toUpperCase()) {
+            columnIndex = columnIndex * 26 + letter.charCodeAt(0) - 64;
+          }
+          columnIndex = Math.max(0, columnIndex - 1);
+          if (columnIndex > 2000) return;
+
+          const cellType = cell.getAttribute('t');
+          const valueNode = cell.getElementsByTagNameNS('*', 'v')[0];
+          const value = valueNode?.textContent || '';
+          const text = cellType === 's'
+            ? sharedStrings[Number(value)] || ''
+            : cellType === 'inlineStr'
+            ? Array.from(cell.getElementsByTagNameNS('*', 't'))
+              .map((textNode) => textNode.textContent || '')
+              .join('')
+            : value;
+          cells[columnIndex] = text;
+        });
+        return cells.join('\t').trimEnd();
+      }).filter(Boolean);
+      return `【${sheetName}】\n${rows.join('\n')}`;
+    }).filter(Boolean).join('\n\n');
+  };
+
+  const extractPptxText = (entries: Map<string, string>): string => {
+    const presentationXml = entries.get('ppt/presentation.xml');
+    const relationshipsXml = entries.get('ppt/_rels/presentation.xml.rels');
+    if (!presentationXml || !relationshipsXml) throw new Error('PowerPointのスライド情報が見つかりません。');
+    const relationships = parseXml(relationshipsXml);
+    const relationshipMap = new Map<string, string>();
+    Array.from(relationships.getElementsByTagNameNS('*', 'Relationship')).forEach((relationship) => {
+      relationshipMap.set(
+        relationship.getAttribute('Id') || '',
+        resolveOfficePath('ppt', relationship.getAttribute('Target') || '')
+      );
+    });
+    const presentation = parseXml(presentationXml);
+
+    return Array.from(presentation.getElementsByTagNameNS('*', 'sldId')).map((slideId, index) => {
+      const relationshipId = slideId.getAttributeNS(
+        'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+        'id'
+      );
+      const slidePath = relationshipMap.get(relationshipId || '');
+      const slideXml = slidePath ? entries.get(slidePath) : undefined;
+      if (!slideXml) return `【${index + 1}枚目】\n（テキストを読み取れませんでした）`;
+      const slide = parseXml(slideXml);
+      const paragraphs = Array.from(slide.getElementsByTagNameNS('*', 'p'))
+        .map((paragraph) => Array.from(paragraph.getElementsByTagNameNS('*', 't'))
+          .map((textNode) => textNode.textContent || '')
+          .join('')
+          .trim())
+        .filter(Boolean);
+      return `【${index + 1}枚目】\n${paragraphs.join('\n')}`;
+    }).join('\n\n');
+  };
+
+  const extractOfficeText = async (file: File, fileType: 'docx' | 'xlsx' | 'pptx'): Promise<string> => {
+    const entries = await readOfficeXmlEntries(file);
+    if (fileType === 'docx') return extractDocxText(entries);
+    if (fileType === 'xlsx') return extractXlsxText(entries);
+    return extractPptxText(entries);
+  };
+
+  const runTextFileImport = async (file: File, fileType: SchoolDoc['fileType']) => {
+    setIsOcrRunning(true);
+    setOcrError(null);
+    setOcrEngineNotice(null);
+    setSaveError(null);
+    setDocumentFileType(fileType);
+    try {
+      let extractedText: string;
+      if (fileType === 'docx' || fileType === 'xlsx' || fileType === 'pptx') {
+        extractedText = await extractOfficeText(file, fileType);
+      } else {
+        extractedText = await file.text();
+        if (fileType === 'html') {
+          const html = new DOMParser().parseFromString(extractedText, 'text/html');
+          html.querySelectorAll('script, style, noscript').forEach((element) => element.remove());
+          extractedText = html.body.textContent || '';
+        }
+      }
+      if (!extractedText.trim()) {
+        throw new Error('ファイルから読み取れる本文がありません。');
+      }
+
+      const nextTitle = file.name.replace(/\.[^.]+$/, '').trim() || 'ファイル取込書類';
+      setTitle(nextTitle);
+      setRawText(extractedText);
+      setWasCameraCapture(false);
+      setOcrEngineNotice(`${fileType.toUpperCase()}からテキストを抽出しました`);
+      await triggerAnalysis(nextTitle, extractedText, category, securityLevel, false);
+    } catch (err: any) {
+      setOcrError(`ファイル読取に失敗しました: ${err?.message || 'ファイル形式または内容を確認してください。'}`);
+    } finally {
+      setIsOcrRunning(false);
+    }
+  };
+
   const capturePhoto = async () => {
     const video = videoRef.current;
     if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) {
@@ -298,6 +598,13 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
 
     ctx.drawImage(video, 0, 0, width, height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    if (!blob) {
+      setCameraError('撮影画像を保存用データに変換できませんでした。');
+      return;
+    }
+    setSourceFile(new File([blob], 'camera_capture.jpg', { type: 'image/jpeg' }));
+    setDocumentFileType('handwriting');
     setOcrImagePreview(dataUrl);
     stopCamera();
     setSourceMode('upload');
@@ -309,35 +616,68 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     e.target.value = '';
     if (!file) return;
 
-    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+    const extension = file.name.split('.').pop()?.toLowerCase() || '';
+    const supportedFileTypes: Record<string, SchoolDoc['fileType']> = {
+      pdf: 'pdf',
+      docx: 'docx',
+      xlsx: 'xlsx',
+      pptx: 'pptx',
+      jpg: 'jpg',
+      jpeg: 'jpg',
+      png: 'png',
+      webp: 'webp',
+      txt: 'txt',
+      csv: 'csv',
+      md: 'md',
+      html: 'html',
+      htm: 'html',
+      json: 'json',
+      xml: 'xml',
+    };
+    const fileType = supportedFileTypes[extension];
+    if (!fileType) {
+      setOcrError('対応形式は PDF / Word / Excel / PowerPoint / TXT / CSV / Markdown / HTML / JSON / XML / PNG / JPEG / WebP です。');
+      return;
+    }
+
+    if (fileType === 'pdf') {
       if (file.size > 50 * 1024 * 1024) {
         setOcrError('PDFサイズは 50MB 以下にしてください。');
         return;
       }
       setSourceMode('upload');
+      setSourceFile(file);
       void runPdfImport(file);
       return;
     }
 
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setOcrError('対応形式は PDF / PNG / JPEG / WebP ファイルです。');
+    const isImage = fileType === 'jpg' || fileType === 'png' || fileType === 'webp';
+    const maxSize = isImage ? 20 * 1024 * 1024 : 50 * 1024 * 1024;
+    if (file.size > maxSize) {
+      setOcrError(`${isImage ? '画像' : 'ファイル'}サイズは ${isImage ? '20' : '50'}MB 以下にしてください。`);
       return;
     }
-    if (file.size > 20 * 1024 * 1024) {
-      setOcrError('画像サイズは 20MB 以下にしてください。');
+    setSourceMode('upload');
+    setDocumentFileType(fileType);
+    setSourceFile(file);
+
+    if (!isImage) {
+      void runTextFileImport(file, fileType);
       return;
     }
 
     const reader = new FileReader();
-    reader.onload = async () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) {
+    reader.onload = () => {
+      const readDataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = readDataUrl.split(',')[1];
+      if (!base64) {
         setOcrError('画像ファイルの読み込みに失敗しました。');
         return;
       }
+      const mimeType = fileType === 'jpg' ? 'image/jpeg' : `image/${fileType}`;
+      const dataUrl = `data:${mimeType};base64,${base64}`;
       setOcrImagePreview(dataUrl);
-      setSourceMode('upload');
-      await runImageOcr(dataUrl, file.name, false);
+      void runImageOcr(dataUrl, file.name, false);
     };
     reader.onerror = () => {
       setOcrError('画像ファイルの読み込み中にエラーが発生しました。');
@@ -411,12 +751,56 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
     setCustomDeadlines((prev) => prev.filter((_, idx) => idx !== index));
   };
 
+  const uploadSourceFile = async (documentId: string, file: File): Promise<SchoolDoc> => {
+    const res = await fetch(
+      `/api/documents/${documentId}/source?fileName=${encodeURIComponent(file.name)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: file,
+      }
+    );
+    const data = await res.json();
+    if (!res.ok || !data.document) {
+      throw new Error(data.error || '元ファイルの保存に失敗しました。');
+    }
+    return data.document;
+  };
+
+  const clearFormAfterSave = () => {
+    setTitle('');
+    setRawText('');
+    setReceivedFrom('');
+    setCustomDeadlines([]);
+    setTags([]);
+    setAnalysisResult(null);
+    setDuplicateAlert(null);
+    setWasCameraCapture(false);
+    setOcrImagePreview(null);
+    setOcrError(null);
+    setOcrEngineNotice(null);
+    setSourceFile(null);
+    setPendingSourceUpload(null);
+  };
+
   const handleSaveToChroma = async (options?: { forceSave?: boolean; updateDocId?: string }) => {
     if (!title || !rawText) return;
     setIsAnalyzing(true);
     setSaveError(null);
 
     try {
+      if (pendingSourceUpload && sourceFile) {
+        const document = await uploadSourceFile(pendingSourceUpload.document.id, sourceFile);
+        onDocumentAdded(
+          document,
+          pendingSourceUpload.isUpdate,
+          pendingSourceUpload.backupStatus
+        );
+        clearFormAfterSave();
+        onClose();
+        return;
+      }
+
       const res = await fetch('/api/documents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -429,7 +813,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
           receivedFrom,
           author,
           rawText,
-          fileType: wasCameraCapture || sourceMode === 'camera' ? 'handwriting' : 'pdf',
+          fileType: wasCameraCapture ? 'handwriting' : documentFileType,
           customTags: tags,
           customDeadlines,
           forceSave: options?.forceSave,
@@ -445,21 +829,36 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
       }
 
       if (!res.ok) throw new Error(data.error || '保存エラー');
-      setTitle('');
-      setRawText('');
-      setReceivedFrom('');
-      setCustomDeadlines([]);
-      setTags([]);
-      setAnalysisResult(null);
-      setDuplicateAlert(null);
-      setWasCameraCapture(false);
-      setOcrImagePreview(null);
-      setOcrError(null);
-      setOcrEngineNotice(null);
-      onDocumentAdded(data.document, Boolean(data.updated), data.backupStatus);
+      let savedDocument: SchoolDoc = data.document;
+      const isUpdate = Boolean(data.updated);
+
+      if (sourceFile) {
+        try {
+          savedDocument = await uploadSourceFile(savedDocument.id, sourceFile);
+        } catch (error: any) {
+          setPendingSourceUpload({
+            document: savedDocument,
+            isUpdate,
+            backupStatus: data.backupStatus,
+          });
+          onDocumentAdded(savedDocument, isUpdate, data.backupStatus);
+          setSaveError(
+            `書類本文は保存済みですが、元ファイルの保存に失敗しました: ${error?.message || '通信エラー'}。下のボタンから再試行してください。`
+          );
+          bodyScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+      }
+
+      onDocumentAdded(savedDocument, isUpdate, data.backupStatus);
+      clearFormAfterSave();
       onClose();
     } catch (err: any) {
-      setSaveError(`書類の保存に失敗しました: ${err.message}`);
+      setSaveError(
+        pendingSourceUpload
+          ? `元ファイルの保存に失敗しました: ${err.message}`
+          : `書類の保存に失敗しました: ${err.message}`
+      );
       bodyScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
     } finally {
       setIsAnalyzing(false);
@@ -482,7 +881,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                 書類取り込み・ローカルAI解析
               </h3>
               <p className="text-xs text-slate-500 truncate">
-                OCR読取、個人情報仮名化、期限検出、重複チェックを実行して保存します
+                OCR読取、期限検出、重複チェックを実行して保存します
               </p>
             </div>
           </div>
@@ -509,7 +908,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
               }`}
             >
               <UploadCloud className="w-3.5 h-3.5 shrink-0" />
-              <span>画像OCR・手動入力</span>
+              <span>ファイル取り込み・手動入力</span>
             </button>
             <button
               type="button"
@@ -542,10 +941,10 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                 <div className="space-y-0.5">
                   <div className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                     <ImageIcon className="w-4 h-4 text-indigo-600 shrink-0" />
-                    <span>紙書類・配布物のPDF・画像からAI読取（Ollama / Gemma 4 12B）</span>
+                    <span>PDF・Office文書・テキスト・画像から内容を取り込み</span>
                   </div>
                   <p className="text-[11px] text-slate-500">
-                    埋め込みテキストを抽出し、スキャンPDFはページごとにOllama VisionでOCRします（PDF / PNG / JPEG / WebP）。
+                    PDF / Word / Excel / PowerPoint / TXT / CSV / Markdown / HTML / JSON / XML / PNG / JPEG / WebPに対応。スキャンPDFや画像はOllama VisionでOCRします。
                   </p>
                 </div>
 
@@ -553,8 +952,9 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="application/pdf,image/png,image/jpeg,image/webp,.pdf"
+                    accept=".pdf,.docx,.xlsx,.pptx,.txt,.csv,.md,.html,.htm,.json,.xml,.png,.jpg,.jpeg,.webp"
                     onChange={handleImageFileChange}
+                    disabled={pendingSourceUpload !== null}
                     className="hidden"
                   />
                   <button
@@ -571,7 +971,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                     ) : (
                       <>
                         <FileUp className="w-3.5 h-3.5" />
-                        <span>PDF・画像を選択</span>
+                        <span>ファイルを選択</span>
                       </>
                     )}
                   </button>
@@ -581,7 +981,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
               {isOcrRunning && (
                 <div className="bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-lg p-3 text-xs flex items-center gap-2">
                   <Loader2 className="w-4 h-4 text-indigo-600 animate-spin shrink-0" />
-                  <span>PDFテキスト抽出または校内 Ollama OCRを実行中です...</span>
+                  <span>ファイルのテキスト抽出または校内 Ollama OCRを実行中です...</span>
                 </div>
               )}
 
@@ -1055,21 +1455,6 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
                 <p className="text-slate-700 leading-relaxed">{analysisResult.summary}</p>
               </div>
 
-              {/* Automatic PII Masking Preview */}
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                    <span>個人情報自動仮名化プレビュー</span>
-                  </span>
-                  <span className="text-xs font-mono tabular-nums text-emerald-700 font-semibold">
-                    検知: {analysisResult.piiResult.detectedCount}件 保護完了
-                  </span>
-                </div>
-                <div className="max-h-32 overflow-y-auto bg-white p-3 rounded-lg border border-slate-200 font-mono text-xs text-slate-800 whitespace-pre-wrap">
-                  {analysisResult.piiResult.maskedText}
-                </div>
-              </div>
             </div>
           )}
         </div>
@@ -1077,7 +1462,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
         {/* Footer */}
         <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-4 shrink-0">
           <div className="text-xs text-slate-500 truncate">
-            重複検知・仮名化・自動タグ付け後に校内保存されます
+            重複検知・自動タグ付け後に校内保存されます
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -1094,7 +1479,7 @@ export const DocumentUploadModal: React.FC<DocumentUploadModalProps> = ({
               className="h-9 px-4 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
             >
               <CheckCircle2 className="w-4 h-4" />
-              <span>校内書庫へ保存</span>
+            <span>{pendingSourceUpload ? '原本保存を再試行' : '校内書庫へ保存'}</span>
             </button>
           </div>
         </div>

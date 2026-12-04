@@ -72,7 +72,9 @@ export interface SchoolDoc {
   authorMasked: string;
   date: string;
   fiscalYear: string;
-  fileType: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'handwriting';
+  fileType: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'png' | 'webp' | 'txt' | 'csv' | 'md' | 'html' | 'json' | 'xml' | 'handwriting';
+  sourceFileName?: string;
+  sourceFileSize?: number;
   pageCount: number;
   originalText: string;
   maskedText: string;

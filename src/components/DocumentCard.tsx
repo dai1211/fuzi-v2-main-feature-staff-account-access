@@ -1,7 +1,6 @@
 import React from 'react';
 import {
   FileText,
-  ShieldCheck,
   Sparkles,
   ExternalLink,
   Building2,
@@ -42,7 +41,8 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
   const primaryDeadline = doc.deadlines?.[0];
 
   return (
-    <article className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 transition-colors flex flex-col justify-between">
+    <article className="relative overflow-hidden bg-gradient-to-br from-white via-white to-sky-50/60 border border-slate-200 hover:border-cyan-300 rounded-xl p-5 transition-all hover:shadow-md flex flex-col justify-between">
+      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-500 via-cyan-400 to-emerald-400" />
       {/* Top Section */}
       <div>
         {/* Unboxed Metadata Header */}
@@ -85,7 +85,7 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
 
         {/* Title */}
         <div className="flex items-start gap-3">
-          <div className="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0 mt-0.5">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-50 to-cyan-50 border border-indigo-100 flex items-center justify-center shrink-0 mt-0.5">
             {getFileIcon(doc.fileType)}
           </div>
           <h3 className="text-[15px] font-semibold text-slate-900 leading-snug line-clamp-2">
@@ -162,10 +162,6 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
                 <span>{doc.revisions.length}版</span>
               </span>
             )}
-            <span className="flex items-center gap-1 text-emerald-700 font-medium font-mono tabular-nums">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-              <span>仮名化 {doc.piiCount}</span>
-            </span>
           </div>
         </div>
 

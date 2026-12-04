@@ -3,7 +3,6 @@ import {
   FileText,
   Search,
   UploadCloud,
-  ShieldCheck,
   BookOpen,
   Server,
   Bot,
@@ -12,7 +11,7 @@ import {
   Settings,
 } from 'lucide-react';
 
-export type NavTab = 'documents' | 'search' | 'upload' | 'pii' | 'trash' | 'contest';
+export type NavTab = 'documents' | 'search' | 'upload' | 'trash' | 'contest';
 
 interface SidebarProps {
   currentTab: NavTab;
@@ -59,11 +58,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const toolNav: { id: NavTab; label: string; icon: React.ReactNode }[] = [
     {
-      id: 'pii',
-      label: '個人情報仮名化検証',
-      icon: <ShieldCheck className="w-4 h-4 shrink-0" />,
-    },
-    {
       id: 'contest',
       label: 'システム仕様・設計書',
       icon: <BookOpen className="w-4 h-4 shrink-0" />,
@@ -84,7 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           onClick={() => handleSelectTab('documents')}
           className="flex items-center gap-2.5 text-left min-w-0"
         >
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center text-white shrink-0">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 via-indigo-500 to-cyan-500 flex items-center justify-center text-white shrink-0 shadow-md">
             <FileText className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -145,7 +139,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             検証・システム情報
           </div>
           <nav className="space-y-1" aria-label="検証および仕様ナビゲーション">
-            {toolNav.filter((item) => canManage || item.id !== 'pii').map((item) => {
+            {toolNav.map((item) => {
               const active = currentTab === item.id;
               return (
                 <button

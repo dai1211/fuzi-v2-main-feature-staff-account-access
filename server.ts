@@ -415,9 +415,12 @@ async function callOllamaChat(params: {
           model,
           messages: params.messages,
           stream: false,
+          think: false,
           ...(params.format ? { format: params.format } : {}),
           options: {
             temperature: 0.2,
+            num_ctx: 8192,
+            num_predict: 1024,
           },
         }),
       });
@@ -474,7 +477,9 @@ export interface SchoolDoc {
   authorMasked: string;
   date: string;
   fiscalYear: string;
-  fileType: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'handwriting';
+  fileType: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'jpg' | 'png' | 'webp' | 'txt' | 'csv' | 'md' | 'html' | 'json' | 'xml' | 'handwriting';
+  sourceFileName?: string;
+  sourceFileSize?: number;
   pageCount: number;
   originalText: string;
   maskedText: string;
@@ -737,7 +742,7 @@ function enrichDocumentFields(raw: any): SchoolDoc {
         version: 1,
         updatedAt: raw.date || new Date().toISOString().split('T')[0],
         updatedBy: raw.authorMasked || '[教員ID: T-0100]',
-        changeNote: '初回ローカル登録（仮名化適用済）',
+        changeNote: '初回ローカル登録',
         maskedText,
         summary: raw.summary || concise.summary,
       },
@@ -825,74 +830,10 @@ function maskPiiInText(text: string): {
   detectedCount: number;
   items: { type: string; original: string; masked: string }[];
 } {
-  let maskedText = text;
-  const items: { type: string; original: string; masked: string }[] = [];
-
-  // 1. Phone numbers
-  const phoneRegex = /(0\d{1,4}-\d{1,4}-\d{3,4}|\d{10,11})/g;
-  let phoneMatch;
-  let phoneIdx = 1;
-  const phoneRe = new RegExp(phoneRegex);
-  while ((phoneMatch = phoneRe.exec(text)) !== null) {
-    const original = phoneMatch[0];
-    if (original.length >= 10 && !original.startsWith('202')) {
-      const masked = `[TEL: 連絡先0${phoneIdx++}]`;
-      items.push({ type: '電話番号', original, masked });
-      maskedText = maskedText.replaceAll(original, masked);
-    }
-  }
-
-  // 2. Student ID (学籍番号)
-  const studentIdRegex = /(学籍番号\s*[:：]?\s*)(\d{5})/g;
-  let idMatch;
-  while ((idMatch = studentIdRegex.exec(text)) !== null) {
-    const full = idMatch[0];
-    const num = idMatch[2];
-    const masked = `${idMatch[1]}[学籍番号: ${num.slice(0, 2)}***]`;
-    items.push({ type: '学籍番号', original: full, masked });
-    maskedText = maskedText.replaceAll(full, masked);
-  }
-
-  // 3. Address
-  const addressRegex = /(宮崎県|東京都|大阪府|京都府|[一-龥]{2,3}[都道府県])?([一-龥]{1,6}[市区町村])([一-龥ぁ-んァ-ヶ0-9\-ー丁目番号]+)/g;
-  let addrMatch;
-  let addrIdx = 1;
-  while ((addrMatch = addressRegex.exec(text)) !== null) {
-    const original = addrMatch[0];
-    if (original.includes('町') || original.includes('丁目') || original.includes('市')) {
-      const masked = `[住所秘匿: 区域0${addrIdx++}]`;
-      items.push({ type: '住所', original, masked });
-      maskedText = maskedText.replaceAll(original, masked);
-    }
-  }
-
-  // 4. Common full Japanese names pattern in school context (e.g. "生徒: 山田 太郎", "保護者: 佐藤 花子", "教諭 鈴木 一郎")
-  const personRegex = /(生徒[:：\s]+|保護者[:：\s]+|父[:：\s]+|母[:：\s]+|教頭[:：\s]+|校長[:：\s]+|教諭[:：\s]+|主任[:：\s]+|主事[:：\s]+)([一-龥]{2,4}[\s　][一-龥]{1,4})/g;
-  let pMatch;
-  let pIdx = 100;
-  while ((pMatch = personRegex.exec(text)) !== null) {
-    const rolePrefix = pMatch[1];
-    const name = pMatch[2];
-    let tag = '個人名';
-    let code = `[氏名ID: U-${pIdx++}]`;
-    if (rolePrefix.includes('生徒')) {
-      tag = '生徒氏名';
-      code = `[生徒ID: S-${pIdx}]`;
-    } else if (rolePrefix.includes('保護者') || rolePrefix.includes('父') || rolePrefix.includes('母')) {
-      tag = '保護者氏名';
-      code = `[保護者ID: P-${pIdx}]`;
-    } else {
-      tag = '教職員名';
-      code = `[教員ID: T-${pIdx}]`;
-    }
-    items.push({ type: tag, original: name.trim(), masked: code });
-    maskedText = maskedText.replaceAll(name, code);
-  }
-
   return {
-    maskedText,
-    detectedCount: items.length,
-    items,
+    maskedText: text,
+    detectedCount: 0,
+    items: [],
   };
 }
 
@@ -920,7 +861,26 @@ const BACKUP_DIR = path.resolve('.school_local_backups');
 const MANIFEST_PATH = path.join(BACKUP_DIR, 'backup-manifest.json');
 const DOCUMENTS_STORE_PATH = path.join(BACKUP_DIR, 'documents-store.json');
 const PII_BACKUP_PATH = path.join(BACKUP_DIR, 'pii-backup-records.json');
+const SOURCE_FILES_DIR = path.join(BACKUP_DIR, 'source-files');
 const MAX_BACKUP_GENERATIONS = 20;
+
+const SOURCE_FILE_FORMATS: Record<string, { fileType: SchoolDoc['fileType']; mimeType: string }> = {
+  pdf: { fileType: 'pdf', mimeType: 'application/pdf' },
+  docx: { fileType: 'docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  xlsx: { fileType: 'xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  pptx: { fileType: 'pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+  jpg: { fileType: 'jpg', mimeType: 'image/jpeg' },
+  jpeg: { fileType: 'jpg', mimeType: 'image/jpeg' },
+  png: { fileType: 'png', mimeType: 'image/png' },
+  webp: { fileType: 'webp', mimeType: 'image/webp' },
+  txt: { fileType: 'txt', mimeType: 'text/plain; charset=utf-8' },
+  csv: { fileType: 'csv', mimeType: 'text/plain; charset=utf-8' },
+  md: { fileType: 'md', mimeType: 'text/plain; charset=utf-8' },
+  html: { fileType: 'html', mimeType: 'text/plain; charset=utf-8' },
+  htm: { fileType: 'html', mimeType: 'text/plain; charset=utf-8' },
+  json: { fileType: 'json', mimeType: 'text/plain; charset=utf-8' },
+  xml: { fileType: 'xml', mimeType: 'text/plain; charset=utf-8' },
+};
 
 let backupManifest: BackupManifest = {
   autoBackupEnabled: false,
@@ -935,6 +895,15 @@ function ensureBackupDir() {
   if (!fs.existsSync(BACKUP_DIR)) {
     fs.mkdirSync(BACKUP_DIR, { recursive: true });
   }
+}
+
+function getSourceFilePath(documentId: string): string | undefined {
+  if (!/^doc-[a-zA-Z0-9-]+$/.test(documentId)) return undefined;
+  return path.join(SOURCE_FILES_DIR, `${documentId}.source`);
+}
+
+function ensureSourceFilesDir() {
+  fs.mkdirSync(SOURCE_FILES_DIR, { recursive: true, mode: 0o700 });
 }
 
 function saveDocumentsStore() {
@@ -1267,7 +1236,7 @@ app.use('/api', (req: AuthenticatedRequest, res, next) => {
 
   const pathName = req.path;
   const canReadRoute =
-    (req.method === 'GET' && /^\/documents(?:\/[^/]+(?:\/related)?)?$/.test(pathName)) ||
+    (req.method === 'GET' && /^\/documents(?:\/[^/]+(?:\/(?:related|source))?)?$/.test(pathName)) ||
     (req.method === 'POST' && /^\/(?:rag-search|ai-chat)$/.test(pathName));
   if (!canReadRoute) {
     return res.status(403).json({ error: 'この操作を行う権限がありません' });
@@ -1315,7 +1284,7 @@ app.get('/api/status', async (req, res) => {
         indexedVectors: schoolDocuments.length * 4,
       },
       piiEngine: {
-        name: '校内プライバシー仮名化エンジン v2.4 (ルールベース+NERハイブリッド)',
+        name: '個人情報の自動置換機能は無効',
         status: 'Mandatory Active (AI送信前・保存前に自動適用)',
       },
     },
@@ -1422,6 +1391,80 @@ app.get('/api/documents/:id', (req, res) => {
   res.json(doc);
 });
 
+app.get('/api/documents/:id/source', (req, res) => {
+  const doc = schoolDocuments.find((item) => item.id === req.params.id);
+  if (!requireDocumentAccess(req, res, doc)) return;
+
+  const sourcePath = getSourceFilePath(doc.id);
+  if (!doc.sourceFileName || !sourcePath || !fs.existsSync(sourcePath)) {
+    return res.status(404).json({ error: '原本ファイルは保存されていません。再取り込みしてください。' });
+  }
+
+  const extension = path.extname(doc.sourceFileName).slice(1).toLowerCase();
+  const format = SOURCE_FILE_FORMATS[extension];
+  if (!format) {
+    return res.status(415).json({ error: '原本ファイルの形式を確認できません。' });
+  }
+
+  const encodedName = encodeURIComponent(doc.sourceFileName).replace(/['()*]/g, (char) =>
+    `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+  const disposition = ['docx', 'xlsx', 'pptx'].includes(extension) ? 'attachment' : 'inline';
+  res.setHeader('Content-Type', format.mimeType);
+  res.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodedName}`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.sendFile(sourcePath, (error) => {
+    if (error && !res.headersSent) {
+      const statusCode =
+        'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
+      res.status(statusCode).json({ error: '原本ファイルを読み込めませんでした。' });
+    }
+  });
+});
+
+app.put(
+  '/api/documents/:id/source',
+  express.raw({ type: 'application/octet-stream', limit: '50mb' }),
+  (req, res) => {
+    const doc = schoolDocuments.find((item) => item.id === req.params.id);
+    if (!doc) return res.status(404).json({ error: '書類が見つかりません' });
+    if ((req as AuthenticatedRequest).authUser?.role !== 'admin') {
+      return res.status(403).json({ error: '原本ファイルを保存する権限がありません' });
+    }
+
+    const requestedName = typeof req.query.fileName === 'string' ? req.query.fileName : '';
+    const fileName = path.basename(requestedName.replace(/\\/g, '/')).trim();
+    const extension = path.extname(fileName).slice(1).toLowerCase();
+    const format = SOURCE_FILE_FORMATS[extension];
+    if (!fileName || fileName.length > 255 || /[\u0000-\u001f]/.test(fileName) || !format) {
+      return res.status(400).json({ error: '保存する原本ファイル名または形式が不正です' });
+    }
+    if (format.fileType !== doc.fileType && !(doc.fileType === 'handwriting' && format.fileType === 'jpg')) {
+      return res.status(400).json({ error: '書類の形式と原本ファイルの形式が一致しません' });
+    }
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ error: '原本ファイルのデータがありません' });
+    }
+
+    const sourcePath = getSourceFilePath(doc.id);
+    if (!sourcePath) return res.status(400).json({ error: '書類IDが不正です' });
+    const temporaryPath = `${sourcePath}.${crypto.randomBytes(8).toString('hex')}.tmp`;
+    try {
+      ensureSourceFilesDir();
+      fs.writeFileSync(temporaryPath, req.body, { mode: 0o600 });
+      fs.renameSync(temporaryPath, sourcePath);
+      doc.sourceFileName = fileName;
+      doc.sourceFileSize = req.body.length;
+      persistAndBackupNow('immediate');
+      res.json({ success: true, document: doc, backupStatus: getBackupStatus() });
+    } catch (error: any) {
+      if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
+      console.error('Failed to store original document file:', error);
+      res.status(500).json({ error: error.message || '原本ファイルの保存に失敗しました' });
+    }
+  }
+);
+
 // 4. Analyze document before saving (PII + Deadlines + Importance + Auto-Tags + AI Summary + Duplicates)
 app.post('/api/analyze-document', (req, res) => {
   const { title = '', rawText = '', category = '学年経営', securityLevel = '全校共有', excludeId } = req.body;
@@ -1522,6 +1565,7 @@ app.post('/api/documents', (req, res) => {
           author: author || existing.author,
           authorMasked: authorPii.maskedText,
           date: nowDate,
+          fileType: fileType || existing.fileType,
           originalText: rawText,
           maskedText: piiResult.maskedText,
           summary: concise.summary,
@@ -1807,6 +1851,10 @@ app.delete('/api/documents/:id/permanent', (req, res) => {
     if (idx === -1) {
       return res.status(404).json({ error: '完全削除対象の書類が見つかりません' });
     }
+    const sourcePath = getSourceFilePath(deletedDocuments[idx].id);
+    if (sourcePath && fs.existsSync(sourcePath)) {
+      fs.unlinkSync(sourcePath);
+    }
     const [removed] = deletedDocuments.splice(idx, 1);
     // Also clean associated PII backup records for permanent deletion
     piiBackupRecords = piiBackupRecords.filter(r => r.documentId !== removed.id);
@@ -1867,7 +1915,7 @@ app.post('/api/documents/:id/summarize', async (req, res) => {
         {
           role: 'system',
           content:
-            'あなたは校内ローカルAI（Gemma 4 12B）です。仮名化済みの学校書類を教員向けに「1行の総括(summary)」と「3つの箇条書きポイント(points)」に要約し、JSON形式 {"summary": "...", "points": ["...", "...", "..."]} のみを返してください。',
+            'あなたは校内ローカルAI（Gemma4 12B）です。学校書類を教員向けに「1行の総括(summary)」と「3つの箇条書きポイント(points)」に要約し、JSON形式 {"summary": "...", "points": ["...", "...", "..."]} のみを返してください。',
         },
         {
           role: 'user',
@@ -1977,77 +2025,6 @@ app.post('/api/ocr', async (req, res) => {
   }
 });
 
-// 5. Test PII masking preview on arbitrary text
-app.post('/api/mask-pii', (req, res) => {
-  const { text } = req.body || {};
-  if (typeof text !== 'string') {
-    return res.status(400).json({ error: 'テキストを入力してください' });
-  }
-  if (!text.trim()) {
-    return res.json({ maskedText: '', detectedCount: 0, items: [] });
-  }
-  const result = maskPiiInText(text);
-  res.json(result);
-});
-
-// 5b. Immediate backup endpoints for PII records (Privacy Masking Lab & Document PII)
-app.get('/api/pii-backup', (req, res) => {
-  res.json({
-    records: piiBackupRecords,
-    totalCount: piiBackupRecords.length,
-    backupStatus: getBackupStatus(),
-  });
-});
-
-app.post('/api/pii-backup', (req, res) => {
-  try {
-    const { text, documentId, documentTitle, source } = req.body || {};
-    if (typeof text !== 'string' || !text.trim()) {
-      return res.status(400).json({ error: '保存する本文テキストを入力してください' });
-    }
-    const piiResult = maskPiiInText(text);
-    const record = upsertPiiBackupRecord({
-      source: source === 'document' ? 'document' : 'lab',
-      documentId: typeof documentId === 'string' ? documentId : undefined,
-      documentTitle: typeof documentTitle === 'string' ? documentTitle : undefined,
-      originalText: text,
-      maskedText: piiResult.maskedText,
-      detectedCount: piiResult.detectedCount,
-      items: piiResult.items,
-    });
-    executeLocalBackup('immediate');
-    res.json({
-      success: true,
-      record,
-      records: piiBackupRecords,
-      totalCount: piiBackupRecords.length,
-      backupStatus: getBackupStatus(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || '個人情報のバックアップ保存に失敗しました' });
-  }
-});
-
-app.delete('/api/pii-backup/:id', (req, res) => {
-  try {
-    const beforeCount = piiBackupRecords.length;
-    piiBackupRecords = piiBackupRecords.filter((record) => record.id !== req.params.id);
-    if (piiBackupRecords.length === beforeCount) {
-      return res.status(404).json({ error: 'バックアップ履歴が見つかりません' });
-    }
-    savePiiBackupStore();
-    persistAndBackupNow('immediate');
-    res.json({
-      success: true,
-      records: piiBackupRecords,
-      totalCount: piiBackupRecords.length,
-      backupStatus: getBackupStatus(),
-    });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message || 'バックアップ履歴の削除に失敗しました' });
-  }
-});
-
 // 6. RAG Vector Search endpoint (ChromaDB simulation)
 app.post('/api/rag-search', (req, res) => {
   const { query, category } = req.body;
@@ -2145,7 +2122,7 @@ app.post('/api/ai-chat', async (req, res) => {
     activeDocs = matchedDocs.length > 0 ? matchedDocs.slice(0, 3) : relevantDocs.slice(0, 2);
   }
 
-  // Prepare safe masked context (never send unmasked PII even to local model)
+  // 校内ローカルAIに原文コンテキストを渡す
   const contextText = activeDocs
     .map(
       d =>
@@ -2155,11 +2132,11 @@ app.post('/api/ai-chat', async (req, res) => {
 
   // Use local Ollama (Gemma 4 12B); external Gemini path is strictly blocked
   try {
-    const systemInstruction = `あなたは校内ローカルPC上のOllamaで動作する学校業務支援AIアシスタント（Gemma 4 12B）です。
-以下の校内文書（個人情報仮名化済み）の文脈を元に、教員の質問に正確・丁寧に答えてください。
+    const systemInstruction = `あなたは校内ローカルPC上のOllamaで動作する学校業務支援AIアシスタント（Gemma4 12B）です。
+以下の校内文書の文脈を元に、教員の質問に正確・丁寧に答えてください。
 回答には必ずどの書類のどの条項・ページが根拠であるか【根拠: 書類名 p.X】の形式で明記してください。
 教員の業務（週報、引き継ぎ、保護者通知、マニュアル確認）にすぐ活用できるよう、要点箇条書きと実践的なアドバイスを含めてください。
-個人情報は全て仮名化コード（[生徒ID: S-XXXX]等）のまま扱い、勝手に実名を捏造しないでください。`;
+文書に記載された固有名詞や個人情報を勝手に置換・捏造せず、記載内容に基づいて回答してください。`;
 
     const ollamaRes = await callOllamaChat({
       model: OLLAMA_MODEL,

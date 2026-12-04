@@ -4,6 +4,8 @@ services:
     restart: unless-stopped
     environment:
       OLLAMA_HOST: "0.0.0.0:11434"
+      NVIDIA_VISIBLE_DEVICES: "all"
+    runtime: nvidia
     volumes:
       - ollama_data:/root/.ollama
 

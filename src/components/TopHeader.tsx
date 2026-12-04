@@ -18,7 +18,6 @@ const PAGE_LABELS: Record<NavTab, string> = {
   documents: '書類ポータル',
   search: 'AIナレッジ検索',
   upload: '書類取込・カメラOCR',
-  pii: '個人情報仮名化検証',
   trash: '削除（非表示書類管理）',
   contest: 'システム仕様・設計書',
 };
@@ -66,10 +65,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           <button
             type="button"
             onClick={onToggleChat}
-            className={`inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex items-center gap-1.5 h-11 px-4 text-sm font-semibold rounded-xl border shadow-sm transition-all whitespace-nowrap shrink-0 ${
               isChatOpen
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50 hover:border-slate-300'
+                ? 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white border-violet-600'
+                : 'bg-gradient-to-r from-violet-50 to-indigo-50 text-violet-700 border-violet-200 hover:border-violet-400 hover:from-violet-100 hover:to-indigo-100'
             }`}
           >
             <Bot className="w-4 h-4 text-indigo-600" />
@@ -80,7 +79,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <button
               type="button"
               onClick={onOpenUpload}
-              className="inline-flex items-center gap-1.5 h-9 px-3.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 h-12 px-5 text-sm font-bold text-white bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:from-emerald-600 hover:via-teal-600 hover:to-cyan-600 rounded-xl shadow-lg shadow-cyan-500/25 ring-2 ring-cyan-100 transition-all whitespace-nowrap shrink-0"
             >
               <UploadCloud className="w-4 h-4" />
               <span>新規書類取込</span>

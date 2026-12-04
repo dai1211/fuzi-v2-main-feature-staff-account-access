@@ -23,7 +23,6 @@ import { DocumentUploadModal } from './components/DocumentUploadModal';
 import { AIChatSidebar } from './components/AIChatSidebar';
 import { SystemDiagnosticsModal } from './components/SystemDiagnosticsModal';
 import { RAGSearchView } from './components/RAGSearchView';
-import { PIIMaskingLab } from './components/PIIMaskingLab';
 import { ContestGuideModal } from './components/ContestGuideModal';
 import { TrashCornerView } from './components/TrashCornerView';
 import {
@@ -703,10 +702,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSelectedCategory('all')}
-                    className={`px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                    className={`px-3 py-3 rounded-xl border text-left transition-all shadow-sm hover:-translate-y-0.5 ${
                       selectedCategory === 'all'
-                        ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
-                        : 'bg-white border-slate-200 hover:border-slate-300 text-slate-700'
+                        ? 'bg-gradient-to-br from-violet-100 to-indigo-100 border-violet-400 text-violet-950 ring-2 ring-violet-100'
+                        : 'bg-white border-violet-200 hover:border-violet-400 text-slate-700'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-1 mb-1">
@@ -724,15 +723,29 @@ export default function App() {
 
                   {categories.map((cat) => {
                     const active = selectedCategory === cat.name;
+                    const categoryStyle =
+                      cat.name === '行事マニュアル'
+                        ? 'from-rose-100 to-orange-100 border-rose-300 text-rose-900'
+                        : cat.name === '保健・安全'
+                        ? 'from-emerald-100 to-teal-100 border-emerald-300 text-emerald-900'
+                        : cat.name === '学年経営'
+                        ? 'from-blue-100 to-cyan-100 border-blue-300 text-blue-900'
+                        : cat.name === '生徒指導'
+                        ? 'from-amber-100 to-yellow-100 border-amber-300 text-amber-900'
+                        : cat.name === 'PTA資料'
+                        ? 'from-fuchsia-100 to-pink-100 border-fuchsia-300 text-fuchsia-900'
+                        : cat.name === '事務・予算'
+                        ? 'from-slate-100 to-sky-100 border-sky-300 text-sky-900'
+                        : 'from-indigo-100 to-violet-100 border-indigo-300 text-indigo-900';
                     return (
                       <button
                         key={cat.name}
                         type="button"
                         onClick={() => setSelectedCategory(cat.name)}
-                        className={`px-3 py-2.5 rounded-xl border text-left transition-colors ${
+                        className={`px-3 py-3 rounded-xl border text-left transition-all shadow-sm hover:-translate-y-0.5 ${
                           active
-                            ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
-                            : 'bg-white border-slate-200 hover:border-slate-300 text-slate-700'
+                            ? `bg-gradient-to-br ${categoryStyle} ring-2 ring-white`
+                            : 'bg-white border-slate-200 hover:border-slate-400 text-slate-700'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-1">
@@ -755,7 +768,7 @@ export default function App() {
               {/* Filter & Search Toolbar */}
               <section
                 aria-label="検索と絞り込み"
-                className="bg-white border border-slate-200 rounded-xl p-4 space-y-3"
+                className="bg-gradient-to-r from-white via-sky-50/40 to-violet-50/50 border border-sky-100 rounded-xl p-4 space-y-3 shadow-sm"
               >
                 <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                   {/* Search input + Voice Search */}
@@ -980,7 +993,7 @@ export default function App() {
                   書類取込・カメラOCR
                 </h1>
                 <p className="text-xs sm:text-sm text-slate-500 mt-1">
-                  端末カメラでの紙書類撮影、テキスト入力、実務サンプルから取り込み、仮名化・重複検査までをローカルで実行します。
+                  端末カメラでの紙書類撮影、テキスト入力、実務サンプルから取り込み、重複検査までをローカルで実行します。
                 </p>
               </div>
 
@@ -993,7 +1006,7 @@ export default function App() {
                     書類スキャン・取り込みウィザード
                   </h2>
                   <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                    紙書類の手書き撮影やPDF・Office文書の内容を取り込み、個人情報の自動仮名化と期限・重要度の自動判定を行って校内書庫へ登録します。
+                    紙書類の手書き撮影やPDF・Office文書の内容を取り込み、期限・重要度を自動判定して校内書庫へ登録します。
                   </p>
                 </div>
 
@@ -1019,9 +1032,9 @@ export default function App() {
 
                 <div className="p-5 bg-white border border-slate-200 rounded-xl space-y-2">
                   <div className="text-xs font-mono font-semibold text-emerald-600">STEP 02</div>
-                  <h3 className="text-sm font-bold text-slate-900">個人情報自動仮名化</h3>
+                  <h3 className="text-sm font-bold text-slate-900">本文の保持</h3>
                   <p className="text-slate-600 leading-relaxed">
-                    保存前に生徒・保護者・教員の氏名や電話番号を特定し、一意のIDコード（[生徒ID: S-1029]）へ置換します。
+                    OCRで読取った内容を置換せず、そのまま校内書庫へ保存します。
                   </p>
                 </div>
 
@@ -1029,20 +1042,11 @@ export default function App() {
                   <div className="text-xs font-mono font-semibold text-slate-600">STEP 03</div>
                   <h3 className="text-sm font-bold text-slate-900">校内DB・RAG蓄積</h3>
                   <p className="text-slate-600 leading-relaxed">
-                    仮名化テキストのみを校内ベクトルデータベースへ保管。外部クラウド送信はゼロで情報漏洩を排除します。
+                    原文テキストを校内ベクトルデータベースへ保管。外部クラウド送信はゼロです。
                   </p>
                 </div>
               </div>
             </div>
-          )}
-
-          {/* TAB 4: PII MASKING LAB */}
-          {canManage && currentTab === 'pii' && (
-            <PIIMaskingLab
-              onPiiBackedUp={(nextStatus) => {
-                if (nextStatus) setBackupStatus(nextStatus);
-              }}
-            />
           )}
 
           {/* TAB 5: TRASH CORNER (UNLOCKED VIA SETTINGS) */}

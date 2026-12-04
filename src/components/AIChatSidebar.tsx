@@ -43,13 +43,13 @@ export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
     {
       id: 'msg-init',
       sender: 'ai',
-      text: `校内ローカルAIアシスタントです（Ollama / Gemma 4 12B 校内オンプレミス推論）。
-校内LAN内の保管文書から、個人情報を保護（仮名化）した文脈で、行事マニュアル、感染症対応、生徒指導、会計規定などを回答します。
+      text: `校内ローカルAIアシスタントです（Ollama / Gemma4 12B 校内オンプレミス推論）。
+校内LAN内の保管文書のみを参照し、行事マニュアル、感染症対応、生徒指導、会計規定などを回答します。
 
 気になる点や作成したい文案があればお尋ねください。`,
       timestamp: '現在',
       isLocal: true,
-      modelUsed: 'Ollama / Gemma 4 12B (校内専用)',
+      modelUsed: 'Ollama / Gemma4 12B (校内専用)',
     },
   ]);
 
@@ -73,13 +73,10 @@ export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
 
   useEffect(() => {
     if (targetDocForChat) {
-      const docId = targetDocForChat.id;
-      setActiveTargetDocId(docId);
-      const prompt = `『${targetDocForChat.title}』の重要ポイントを要約し、教員が注意すべき対応手順を教えてください。`;
-      handleSendMessage(prompt, docId);
+      setActiveTargetDocId(targetDocForChat.id);
       clearTargetDoc();
     }
-  }, [targetDocForChat]);
+  }, [targetDocForChat, clearTargetDoc]);
 
   useEffect(() => {
     if (initialChatRequest) {
