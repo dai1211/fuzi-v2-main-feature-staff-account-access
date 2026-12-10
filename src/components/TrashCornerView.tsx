@@ -115,7 +115,7 @@ export const TrashCornerView: React.FC<TrashCornerViewProps> = ({
           </span>
           <span aria-hidden="true" className="text-slate-300">·</span>
           <span className="text-slate-500">
-            「復元する」で書類ポータル・AI検索へ即座に戻せます
+            「復元する」で書類ポータルへ即座に戻せます
           </span>
         </div>
       </div>

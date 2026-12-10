@@ -861,8 +861,21 @@ const BACKUP_DIR = path.resolve('.school_local_backups');
 const MANIFEST_PATH = path.join(BACKUP_DIR, 'backup-manifest.json');
 const DOCUMENTS_STORE_PATH = path.join(BACKUP_DIR, 'documents-store.json');
 const PII_BACKUP_PATH = path.join(BACKUP_DIR, 'pii-backup-records.json');
+const AUDIT_LOG_PATH = path.join(BACKUP_DIR, 'audit-log.json');
 const SOURCE_FILES_DIR = path.join(BACKUP_DIR, 'source-files');
 const MAX_BACKUP_GENERATIONS = 20;
+const MAX_AUDIT_LOG_ENTRIES = 5000;
+
+interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  targetId?: string;
+}
+
+let auditLogs: AuditLogEntry[] = [];
+let auditLogStorageError: string | null = null;
 
 const SOURCE_FILE_FORMATS: Record<string, { fileType: SchoolDoc['fileType']; mimeType: string }> = {
   pdf: { fileType: 'pdf', mimeType: 'application/pdf' },
@@ -1019,6 +1032,54 @@ function saveBackupManifest() {
   fs.writeFileSync(MANIFEST_PATH, JSON.stringify(backupManifest, null, 2), 'utf-8');
 }
 
+function loadAuditLogs() {
+  ensureBackupDir();
+  if (!fs.existsSync(AUDIT_LOG_PATH)) return;
+
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(AUDIT_LOG_PATH, 'utf-8'));
+    if (!Array.isArray(parsed)) {
+      throw new Error('操作ログファイルの形式が正しくありません');
+    }
+    auditLogs = parsed
+      .filter((entry): entry is AuditLogEntry =>
+        Boolean(entry) &&
+        typeof entry.id === 'string' &&
+        typeof entry.timestamp === 'string' &&
+        typeof entry.actor === 'string' &&
+        typeof entry.action === 'string' &&
+        (entry.targetId === undefined || typeof entry.targetId === 'string')
+      )
+      .slice(0, MAX_AUDIT_LOG_ENTRIES);
+  } catch (err) {
+    auditLogStorageError = err instanceof Error ? err.message : '操作ログを読み込めませんでした';
+    console.error('Failed to load audit log:', err);
+  }
+}
+
+function recordAuditLog(action: string, actor = '未認証', targetId?: string) {
+  const entry: AuditLogEntry = {
+    id: `log-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    actor,
+    action,
+    ...(targetId ? { targetId } : {}),
+  };
+  auditLogs = [entry, ...auditLogs].slice(0, MAX_AUDIT_LOG_ENTRIES);
+
+  try {
+    ensureBackupDir();
+    fs.writeFileSync(AUDIT_LOG_PATH, JSON.stringify(auditLogs, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+    auditLogStorageError = null;
+  } catch (err) {
+    auditLogStorageError = err instanceof Error ? err.message : '操作ログを保存できませんでした';
+    console.error('Failed to persist audit log:', err);
+  }
+}
+
 function executeLocalBackup(trigger: 'auto' | 'manual' | 'startup' | 'immediate' = 'manual'): BackupRecord {
   ensureBackupDir();
   const now = new Date();
@@ -1139,6 +1200,7 @@ function rescheduleAutoBackup() {
 loadDocumentsStore();
 loadPiiBackupStore();
 loadBackupManifest();
+loadAuditLogs();
 rescheduleAutoBackup();
 
 // API Routes
@@ -1172,6 +1234,7 @@ app.post('/api/auth/login', (req, res) => {
   if (!account || !validPassword) {
     attempt.count += 1;
     loginAttempts.set(attemptKey, attempt);
+    recordAuditLog('ログイン失敗');
     return res.status(401).json({ error: 'ユーザー名またはパスワードが正しくありません' });
   }
 
@@ -1186,6 +1249,7 @@ app.post('/api/auth/login', (req, res) => {
     categories: account.categories,
   };
   sessions.set(sessionKey, { user, expiresAt: now + SESSION_TTL_MS });
+  recordAuditLog('ログイン', user.username);
   res.setHeader('Set-Cookie', sessionCookie(token, SESSION_TTL_MS / 1000));
   res.json({ user: { username: user.username, role: user.role } });
 });
@@ -1211,6 +1275,8 @@ app.post('/api/auth/logout', (req, res) => {
   const token = parseSessionCookie(req.headers.cookie);
   if (token) {
     const key = getSessionKey(token);
+    const session = key ? sessions.get(key) : undefined;
+    if (session) recordAuditLog('ログアウト', session.user.username);
     if (key) sessions.delete(key);
   }
   res.setHeader('Set-Cookie', sessionCookie('', 0));
@@ -1300,9 +1366,14 @@ app.get('/api/backup/status', (req, res) => {
   res.json(getBackupStatus());
 });
 
+app.get('/api/audit-logs', (_req, res) => {
+  res.json({ logs: auditLogs, storageError: auditLogStorageError });
+});
+
 app.post('/api/backup/run', (req, res) => {
   try {
     const record = executeLocalBackup('manual');
+    recordAuditLog('バックアップ実行', (req as AuthenticatedRequest).authUser?.username);
     res.json({
       success: true,
       record,
@@ -1324,6 +1395,7 @@ app.post('/api/backup/config', (req, res) => {
     }
     saveBackupManifest();
     rescheduleAutoBackup();
+    recordAuditLog('バックアップ設定変更', (req as AuthenticatedRequest).authUser?.username);
     res.json({
       success: true,
       status: getBackupStatus(),
@@ -1346,6 +1418,7 @@ app.delete('/api/backup/:id', (req, res) => {
     }
     backupManifest.records = backupManifest.records.filter((item) => item.id !== record.id);
     saveBackupManifest();
+    recordAuditLog('バックアップ削除', (req as AuthenticatedRequest).authUser?.username, record.id);
 
     res.json({
       success: true,
@@ -1388,6 +1461,7 @@ app.get('/api/documents', (req, res) => {
 app.get('/api/documents/:id', (req, res) => {
   const doc = schoolDocuments.find(d => d.id === req.params.id);
   if (!requireDocumentAccess(req, res, doc)) return;
+  recordAuditLog('書類詳細閲覧', (req as AuthenticatedRequest).authUser?.username, doc.id);
   res.json(doc);
 });
 
@@ -1414,6 +1488,9 @@ app.get('/api/documents/:id/source', (req, res) => {
   res.setHeader('Content-Disposition', `${disposition}; filename*=UTF-8''${encodedName}`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.sendFile(sourcePath, (error) => {
+    if (!error) {
+      recordAuditLog('原本ファイル閲覧', (req as AuthenticatedRequest).authUser?.username, doc.id);
+    }
     if (error && !res.headersSent) {
       const statusCode =
         'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500;
@@ -1456,6 +1533,7 @@ app.put(
       doc.sourceFileName = fileName;
       doc.sourceFileSize = req.body.length;
       persistAndBackupNow('immediate');
+      recordAuditLog('原本ファイル保存', (req as AuthenticatedRequest).authUser?.username, doc.id);
       res.json({ success: true, document: doc, backupStatus: getBackupStatus() });
     } catch (error: any) {
       if (fs.existsSync(temporaryPath)) fs.unlinkSync(temporaryPath);
@@ -1592,6 +1670,7 @@ app.post('/api/documents', (req, res) => {
           });
         }
         persistAndBackupNow('immediate');
+        recordAuditLog('書類改訂', (req as AuthenticatedRequest).authUser?.username, updatedDoc.id);
         return res.json({ success: true, updated: true, document: updatedDoc, backupStatus: getBackupStatus() });
       }
     }
@@ -1680,6 +1759,7 @@ app.post('/api/documents', (req, res) => {
       });
     }
     persistAndBackupNow('immediate');
+    recordAuditLog('書類登録', (req as AuthenticatedRequest).authUser?.username, newDoc.id);
     res.json({ success: true, document: newDoc, backupStatus: getBackupStatus() });
   } catch (err: any) {
     res.status(500).json({ error: err.message || '書類の登録に失敗しました' });
@@ -1749,6 +1829,7 @@ app.put('/api/documents/:id', (req, res) => {
       });
     }
     persistAndBackupNow('immediate');
+    recordAuditLog('書類更新', (req as AuthenticatedRequest).authUser?.username, updatedDoc.id);
     res.json({ success: true, document: updatedDoc, backupStatus: getBackupStatus() });
   } catch (err: any) {
     res.status(500).json({ error: err.message || '書類の更新に失敗しました' });
@@ -1785,6 +1866,7 @@ app.patch('/api/documents/:id/metadata', (req, res) => {
 
     schoolDocuments[idx] = updatedDoc;
     persistAndBackupNow('immediate');
+    recordAuditLog('書類情報更新', (req as AuthenticatedRequest).authUser?.username, updatedDoc.id);
     res.json({ success: true, document: updatedDoc, backupStatus: getBackupStatus() });
   } catch (err: any) {
     res.status(500).json({ error: err.message || '書類情報の更新に失敗しました' });
@@ -1805,6 +1887,7 @@ app.delete('/api/documents/:id', (req, res) => {
     };
     deletedDocuments.unshift(deletedDoc);
     persistAndBackupNow('immediate');
+    recordAuditLog('書類を削除（非表示）', (req as AuthenticatedRequest).authUser?.username, removed.id);
     res.json({
       success: true,
       deletedDocument: deletedDoc,
@@ -1833,6 +1916,7 @@ app.post('/api/documents/:id/restore', (req, res) => {
     const restoredDoc: SchoolDoc = { ...rest };
     schoolDocuments.unshift(restoredDoc);
     persistAndBackupNow('immediate');
+    recordAuditLog('書類を復元', (req as AuthenticatedRequest).authUser?.username, restoredDoc.id);
     res.json({
       success: true,
       document: restoredDoc,
@@ -1859,6 +1943,7 @@ app.delete('/api/documents/:id/permanent', (req, res) => {
     // Also clean associated PII backup records for permanent deletion
     piiBackupRecords = piiBackupRecords.filter(r => r.documentId !== removed.id);
     persistAndBackupNow('immediate');
+    recordAuditLog('書類を完全削除', (req as AuthenticatedRequest).authUser?.username, removed.id);
     res.json({
       success: true,
       deletedId: removed.id,
@@ -2025,74 +2110,7 @@ app.post('/api/ocr', async (req, res) => {
   }
 });
 
-// 6. RAG Vector Search endpoint (ChromaDB simulation)
-app.post('/api/rag-search', (req, res) => {
-  const { query, category } = req.body;
-  if (!query) {
-    return res.json({ results: [] });
-  }
-
-  const user = (req as AuthenticatedRequest).authUser!;
-  let candidates = schoolDocuments.filter((doc) => canReadDocument(user, doc));
-
-  if (category && category !== 'all') {
-    candidates = candidates.filter(d => d.category === category);
-  }
-
-  // Calculate similarity scores based on token matches, keywords, and semantic terms
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const scored = candidates.map(doc => {
-    let score = 0.55; // baseline
-
-    terms.forEach((t: string) => {
-      if (doc.title.toLowerCase().includes(t)) score += 0.25;
-      if (doc.keywords.some((k: string) => k.toLowerCase().includes(t))) score += 0.20;
-      if (doc.maskedText.toLowerCase().includes(t)) score += 0.15;
-    });
-
-    // Normalize between 0.65 and 0.98
-    const simScore = Math.min(0.98, Math.max(0.62, Math.round(score * 100) / 100));
-
-    // Find best matching snippet
-    let matchingSnippet = doc.evidenceSnippets[0] || {
-      page: 1,
-      section: '本文',
-      text: doc.maskedText.slice(0, 160) + '...',
-    };
-
-    for (const snip of doc.evidenceSnippets) {
-      if (terms.some((t: string) => snip.text.toLowerCase().includes(t))) {
-        matchingSnippet = snip;
-        break;
-      }
-    }
-
-    return {
-      documentId: doc.id,
-      title: doc.title,
-      category: doc.category,
-      securityLevel: doc.securityLevel,
-      importance: doc.importance,
-      deadlines: doc.deadlines,
-      pageCount: doc.pageCount,
-      similarityScore: simScore,
-      evidenceSnippet: matchingSnippet,
-      fiscalYear: doc.fiscalYear,
-      date: doc.date,
-    };
-  });
-
-  // Sort by similarity descending
-  scored.sort((a, b) => b.similarityScore - a.similarityScore);
-
-  res.json({
-    query,
-    results: scored.slice(0, 5),
-    vectorEngine: 'ChromaDB Local Vector DB (bge-m3 1024d Cosine Distance)',
-  });
-});
-
-// 7. AI Chat & Document Assistant (Local Ollama Gemma 4 12B + fallback; external Gemini blocked)
+// 6. AI Chat & Document Assistant (Local Ollama Gemma 4 12B + fallback; external Gemini blocked)
 app.post('/api/ai-chat', async (req, res) => {
   const { prompt, targetDocId } = req.body;
   if (!prompt) {

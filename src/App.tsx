@@ -22,8 +22,9 @@ import { DocumentViewerModal } from './components/DocumentViewerModal';
 import { DocumentUploadModal } from './components/DocumentUploadModal';
 import { AIChatSidebar } from './components/AIChatSidebar';
 import { SystemDiagnosticsModal } from './components/SystemDiagnosticsModal';
-import { RAGSearchView } from './components/RAGSearchView';
+import { AuditLogView } from './components/AuditLogView';
 import { ContestGuideModal } from './components/ContestGuideModal';
+import { HelpGuideView } from './components/HelpGuideView';
 import { TrashCornerView } from './components/TrashCornerView';
 import {
   SchoolDoc,
@@ -33,7 +34,11 @@ import {
   ImportanceLevel,
   ServerStatusInfo,
   BackupStatusInfo,
+  AuditLogEntry,
+  DeviceLayout,
 } from './types';
+
+const DEVICE_LAYOUT_KEY = 'school_ai_device_layout';
 
 export default function App() {
   const [authUser, setAuthUser] = useState<{ username: string; role: 'admin' | 'staff' } | null>(null);
@@ -46,6 +51,13 @@ export default function App() {
   // Navigation & Mode states
   const [currentTab, setCurrentTab] = useState<NavTab>('documents');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
+  const [deviceLayout, setDeviceLayout] = useState<DeviceLayout>(() => {
+    try {
+      return window.localStorage.getItem(DEVICE_LAYOUT_KEY) === 'tablet' ? 'tablet' : 'pc';
+    } catch {
+      return 'pc';
+    }
+  });
   const [isStandaloneMode, setIsStandaloneMode] = useState<boolean>(false);
   const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
 
@@ -85,16 +97,15 @@ export default function App() {
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState<boolean>(false);
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
   const [targetDocForChat, setTargetDocForChat] = useState<SchoolDoc | null>(null);
-  const [initialChatRequest, setInitialChatRequest] = useState<{
-    docId?: string;
-    prompt: string;
-    requestId: number;
-  } | null>(null);
 
   // Local backup states
   const [backupStatus, setBackupStatus] = useState<BackupStatusInfo | null>(null);
   const [isRunningBackup, setIsRunningBackup] = useState<boolean>(false);
   const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogStorageError, setAuditLogStorageError] = useState<string | null>(null);
+  const [isLoadingAuditLogs, setIsLoadingAuditLogs] = useState(false);
+  const [auditLogError, setAuditLogError] = useState<string | null>(null);
 
   const clearLegacyBrowserSnapshot = () => {
     try {
@@ -159,6 +170,22 @@ export default function App() {
       }
     } catch (err) {
       console.error('Failed to load backup status:', err);
+    }
+  };
+
+  const fetchAuditLogs = async () => {
+    setIsLoadingAuditLogs(true);
+    setAuditLogError(null);
+    try {
+      const res = await fetch('/api/audit-logs');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '操作ログの取得に失敗しました');
+      setAuditLogs(Array.isArray(data.logs) ? data.logs : []);
+      setAuditLogStorageError(data.storageError || null);
+    } catch (err) {
+      setAuditLogError(err instanceof Error ? err.message : '操作ログの取得に失敗しました');
+    } finally {
+      setIsLoadingAuditLogs(false);
     }
   };
 
@@ -232,6 +259,14 @@ export default function App() {
       .finally(() => setIsAuthLoading(false));
   }, []);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DEVICE_LAYOUT_KEY, deviceLayout);
+    } catch (err) {
+      console.warn('Could not save device layout preference:', err);
+    }
+  }, [deviceLayout]);
+
   const handleLogin = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setLoginError(null);
@@ -267,7 +302,6 @@ export default function App() {
     setDeletedDocuments([]);
     setSelectedDocForView(null);
     setTargetDocForChat(null);
-    setInitialChatRequest(null);
     setCurrentTab('documents');
     setIsViewerOpen(false);
     setHighlightSection(undefined);
@@ -294,6 +328,12 @@ export default function App() {
       fetchServerStatus();
     }
   }, [authUser]);
+
+  useEffect(() => {
+    if (authUser?.role === 'admin' && currentTab === 'audit') {
+      void fetchAuditLogs();
+    }
+  }, [authUser, currentTab]);
 
   useEffect(() => {
     if (!authUser) return;
@@ -359,15 +399,6 @@ export default function App() {
 
   const handleAskAIAboutDoc = (doc: SchoolDoc) => {
     setTargetDocForChat(doc);
-    setIsChatOpen(true);
-  };
-
-  const handleAskAIWithQuery = (query: string, docId?: string) => {
-    setInitialChatRequest({
-      docId,
-      prompt: query,
-      requestId: Date.now(),
-    });
     setIsChatOpen(true);
   };
 
@@ -622,6 +653,11 @@ export default function App() {
     <div className="min-h-screen bg-slate-50 flex text-slate-900">
       {/* Left Navigation Sidebar */}
       <Sidebar
+        deviceLayout={deviceLayout}
+        setDeviceLayout={(layout) => {
+          setDeviceLayout(layout);
+          setIsMobileMenuOpen(false);
+        }}
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
         onOpenDiagnostics={() => setIsDiagnosticsOpen(true)}
@@ -637,6 +673,7 @@ export default function App() {
       {/* Right Workspace Column */}
       <div className="flex-1 flex flex-col min-w-0">
         <TopHeader
+          deviceLayout={deviceLayout}
           currentTab={currentTab}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
           onOpenUpload={() => setIsUploadOpen(true)}
@@ -676,6 +713,16 @@ export default function App() {
           )}
 
           {/* TAB 1: DOCUMENTS PORTAL */}
+          {canManage && currentTab === 'audit' && (
+            <AuditLogView
+              logs={auditLogs}
+              isLoading={isLoadingAuditLogs}
+              error={auditLogError}
+              storageError={auditLogStorageError}
+              onRefresh={fetchAuditLogs}
+            />
+          )}
+
           {currentTab === 'documents' && (
             <div className="space-y-6">
               {/* Page Header */}
@@ -698,7 +745,7 @@ export default function App() {
 
               {/* Category Folders Grid */}
               <section aria-label="書類カテゴリ一覧">
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                <div className={`grid grid-cols-2 sm:grid-cols-4 ${deviceLayout === 'pc' ? '2xl:grid-cols-8' : ''} gap-2`}>
                   <button
                     type="button"
                     onClick={() => setSelectedCategory('all')}
@@ -799,7 +846,7 @@ export default function App() {
                             key={imp}
                             type="button"
                             onClick={() => setSelectedImportance(imp)}
-                            className={`h-7 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
+                            className={`min-h-11 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
                               selectedImportance === imp
                                 ? imp === '緊急・重要'
                                   ? 'bg-rose-600 text-white font-semibold'
@@ -826,7 +873,7 @@ export default function App() {
                             key={sec}
                             type="button"
                             onClick={() => setSelectedSecurity(sec)}
-                            className={`h-7 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
+                            className={`min-h-11 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
                               selectedSecurity === sec
                                 ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
                                 : 'text-slate-600 hover:text-slate-900'
@@ -843,7 +890,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setViewLayout('grid')}
-                        className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
+                        className={`min-h-11 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
                           viewLayout === 'grid'
                             ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
@@ -855,7 +902,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setViewLayout('table')}
-                        className={`h-7 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
+                        className={`min-h-11 inline-flex items-center gap-1.5 px-2.5 rounded-md transition-colors whitespace-nowrap font-medium ${
                           viewLayout === 'table'
                             ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
                             : 'text-slate-600 hover:text-slate-900'
@@ -901,7 +948,7 @@ export default function App() {
                 </div>
 
                 {isLoadingDocs && documents.length === 0 ? (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className={`grid grid-cols-1 md:grid-cols-2 ${deviceLayout === 'pc' ? 'xl:grid-cols-3' : ''} gap-4`}>
                     {[1, 2, 3, 4, 5, 6].map((n) => (
                       <div
                         key={n}
@@ -926,7 +973,7 @@ export default function App() {
                     onDelete={handleDeleteDocument}
                   />
                 ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className={`grid grid-cols-1 md:grid-cols-2 ${deviceLayout === 'pc' ? 'xl:grid-cols-3' : ''} gap-4`}>
                     {filteredDocuments.map((doc) => (
                       <DocumentCard
                         key={doc.id}
@@ -977,15 +1024,7 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 2: AI RAG SEARCH */}
-          {currentTab === 'search' && (
-            <RAGSearchView
-              onOpenDocEvidence={handleOpenDocEvidence}
-              onAskAIWithQuery={handleAskAIWithQuery}
-            />
-          )}
-
-          {/* TAB 3: DOCUMENT UPLOAD & CAMERA OCR */}
+          {/* TAB 2: DOCUMENT UPLOAD & CAMERA OCR */}
           {canManage && currentTab === 'upload' && (
             <div className="space-y-6">
               <div>
@@ -1049,7 +1088,7 @@ export default function App() {
             </div>
           )}
 
-          {/* TAB 5: TRASH CORNER (UNLOCKED VIA SETTINGS) */}
+          {/* TAB 4: TRASH CORNER (UNLOCKED VIA SETTINGS) */}
           {canManage && currentTab === 'trash' && (
             <TrashCornerView
               deletedDocuments={deletedDocuments}
@@ -1060,8 +1099,17 @@ export default function App() {
             />
           )}
 
-          {/* TAB 6: SYSTEM SPECIFICATION GUIDE */}
+          {/* TAB 5: SYSTEM SPECIFICATION GUIDE */}
           {currentTab === 'contest' && <ContestGuideModal />}
+
+          {currentTab === 'guide' && (
+            <HelpGuideView
+              canManage={canManage}
+              onOpenDocuments={() => setCurrentTab('documents')}
+              onOpenUpload={() => setIsUploadOpen(true)}
+              onOpenChat={() => setIsChatOpen(true)}
+            />
+          )}
         </main>
       </div>
 
@@ -1114,8 +1162,6 @@ export default function App() {
         onOpenDocEvidence={handleOpenDocEvidence}
         targetDocForChat={targetDocForChat}
         clearTargetDoc={() => setTargetDocForChat(null)}
-        initialChatRequest={initialChatRequest}
-        clearInitialChatRequest={() => setInitialChatRequest(null)}
       />
     </div>
   );

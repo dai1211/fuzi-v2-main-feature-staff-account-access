@@ -12,12 +12,6 @@ import {
 } from 'lucide-react';
 import { ChatMessage, SchoolDoc } from '../types';
 
-interface ChatRequestPayload {
-  docId?: string;
-  prompt: string;
-  requestId: number;
-}
-
 interface AIChatSidebarProps {
   isOpen: boolean;
   onClose: () => void;
@@ -25,8 +19,6 @@ interface AIChatSidebarProps {
   onOpenDocEvidence: (docId: string, section?: string) => void;
   targetDocForChat: SchoolDoc | null;
   clearTargetDoc: () => void;
-  initialChatRequest?: ChatRequestPayload | null;
-  clearInitialChatRequest?: () => void;
 }
 
 export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
@@ -36,8 +28,6 @@ export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
   onOpenDocEvidence,
   targetDocForChat,
   clearTargetDoc,
-  initialChatRequest,
-  clearInitialChatRequest,
 }) => {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -78,18 +68,7 @@ export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
     }
   }, [targetDocForChat, clearTargetDoc]);
 
-  useEffect(() => {
-    if (initialChatRequest) {
-      const docId = initialChatRequest.docId || '';
-      setActiveTargetDocId(docId);
-      if (initialChatRequest.prompt.trim()) {
-        handleSendMessage(initialChatRequest.prompt, docId || undefined);
-      }
-      clearInitialChatRequest?.();
-    }
-  }, [initialChatRequest]);
-
-  const handleSendMessage = async (textToSend?: string, overrideDocId?: string) => {
+  const handleSendMessage = async (textToSend?: string) => {
     const queryText = (textToSend || input).trim();
     if (!queryText || isLoading) return;
 
@@ -110,7 +89,7 @@ export const AIChatSidebar: React.FC<AIChatSidebarProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: queryText,
-          targetDocId: (overrideDocId ?? activeTargetDocId) || undefined,
+          targetDocId: activeTargetDocId || undefined,
         }),
       });
 

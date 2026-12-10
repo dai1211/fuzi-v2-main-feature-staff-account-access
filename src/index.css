@@ -47,3 +47,40 @@
     scroll-behavior: auto !important;
   }
 }
+
+@layer utilities {
+  @media (min-width: 900px) {
+    :root {
+      --text-xs: 0.84375rem;
+      --text-sm: 0.984375rem;
+      --text-base: 1.125rem;
+      --text-lg: 1.265625rem;
+      --text-xl: 1.40625rem;
+      --text-2xl: 1.6875rem;
+      --text-3xl: 2.109375rem;
+      --text-4xl: 2.53125rem;
+      --text-5xl: 3.375rem;
+      --text-6xl: 4.21875rem;
+      --text-7xl: 5.0625rem;
+      --text-8xl: 6.75rem;
+      --text-9xl: 9rem;
+    }
+
+    [class~="text-[10px]"] {
+      font-size: 12px;
+    }
+
+    [class~="text-[11px]"] {
+      font-size: 13px;
+    }
+
+    [class~="text-[13px]"],
+    [class~="sm:text-[13px]"] {
+      font-size: 15px;
+    }
+
+    [class~="text-[15px]"] {
+      font-size: 17px;
+    }
+  }
+}

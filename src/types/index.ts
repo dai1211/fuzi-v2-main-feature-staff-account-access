@@ -11,6 +11,8 @@ export type SecurityLevel = '全校共有' | '学年・部局限定' | '機密';
 
 export type ImportanceLevel = '緊急・重要' | '重要' | '通常';
 
+export type DeviceLayout = 'pc' | 'tablet';
+
 export interface PIIItem {
   type: string;
   original: string;
@@ -111,20 +113,6 @@ export interface ChatMessage {
   }[];
 }
 
-export interface SearchResult {
-  documentId: string;
-  title: string;
-  category: CategoryType;
-  securityLevel: SecurityLevel;
-  importance: ImportanceLevel;
-  deadlines: DeadlineItem[];
-  pageCount: number;
-  similarityScore: number;
-  evidenceSnippet: EvidenceSnippet;
-  fiscalYear: string;
-  date: string;
-}
-
 export interface BackupRecord {
   id: string;
   fileName: string;
@@ -144,6 +132,14 @@ export interface BackupStatusInfo {
   backupCount: number;
   totalSizeBytes: number;
   recentBackups: BackupRecord[];
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actor: string;
+  action: string;
+  targetId?: string;
 }
 
 export interface ServerStatusInfo {

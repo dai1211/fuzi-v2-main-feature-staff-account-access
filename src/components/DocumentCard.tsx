@@ -169,7 +169,7 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
           <button
             type="button"
             onClick={() => onSelect(doc)}
-            className="flex-1 h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
+            className="flex-1 min-h-11 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg transition-colors whitespace-nowrap"
           >
             <ExternalLink className="w-3.5 h-3.5 text-slate-500 shrink-0" />
             <span>詳細・比較</span>
@@ -178,7 +178,7 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
           <button
             type="button"
             onClick={() => onAskAI(doc)}
-            className="flex-1 h-8 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
+            className="flex-1 min-h-11 inline-flex items-center justify-center gap-1.5 px-3 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-lg transition-colors whitespace-nowrap"
           >
             <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
             <span>AIで質問</span>
@@ -190,7 +190,7 @@ export const DocumentCard: React.FC<DocumentCardProps> = ({
               onClick={() => onDelete(doc)}
               title="削除（非表示にする）"
               aria-label={`「${doc.title}」を削除`}
-              className="h-8 px-2.5 inline-flex items-center justify-center text-slate-400 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded-lg transition-colors shrink-0"
+              className="min-h-11 min-w-11 px-2.5 inline-flex items-center justify-center text-slate-400 hover:text-rose-700 hover:bg-rose-50 border border-slate-200 hover:border-rose-200 rounded-lg transition-colors shrink-0"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>

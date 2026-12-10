@@ -97,7 +97,7 @@ export const VoiceSearchButton: React.FC<VoiceSearchButtonProps> = ({
         onClick={toggleListening}
         title={isListening ? '音声認識を停止' : '音声で検索（日本語音声入力）'}
         aria-label={isListening ? '音声認識を停止' : '音声検索を開始'}
-        className={`inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+        className={`inline-flex items-center gap-1.5 min-h-11 px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
           isListening
             ? 'bg-rose-600 text-white hover:bg-rose-700'
             : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200 hover:border-slate-300'
