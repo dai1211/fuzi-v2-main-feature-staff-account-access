@@ -52,6 +52,12 @@ docker update --restart unless-stopped fuzi-v2-main-ollama-1
 docker update --restart unless-stopped fuzi-v2-main-app-1
 ```
 
+## データの永続化とバックアップ
+
+アプリの書類データは名前付きDockerボリューム`fuzi_app_data`に保存されます。コンテナ削除後もボリュームを残せばデータを維持できます。`docker compose down -v`や`docker volume rm fuzi_app_data`はバックアップを確認せずに実行しないでください。
+
+Windowsホストでは、[運用マニュアル](./運用マニュアル.md)に従い、`scripts\backup-docker-volume.ps1`をタスクスケジューラから毎日実行して、暗号化済みWindowsサーバー/NASへバックアップしてください。月次で`-RestoreTest`を実行し、隔離ボリュームへの復元を検証します。暗号化方式、鍵の別保管、既存コンテナからの初回データ移行、削除後の残存確認についても同マニュアルを参照してください。
+
 ## GPUを使う場合
 
 NVIDIA Docker環境では`ollama`サービスに以下を追加します。
